@@ -2,7 +2,7 @@
 Description=Update Docker images and prune old Docker resources
 Requires=docker.service
 Wants=network-online.target
-After=docker.service network-online.target
+After=docker.service network-online.target system-maintenance.service
 
 [Service]
 Type=oneshot

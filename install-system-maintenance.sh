@@ -16,10 +16,10 @@ fail() {
 
 . /etc/os-release
 case "${ID:-}" in
-    debian|ubuntu)
+    debian|ubuntu|raspbian)
         ;;
     *)
-        fail "Unsupported operating system: ${PRETTY_NAME:-${ID:-unknown}}. This installer supports Debian and Ubuntu."
+        fail "Unsupported operating system: ${PRETTY_NAME:-${ID:-unknown}}. This installer supports Debian, Ubuntu and Raspberry Pi OS."
         ;;
 esac
 
@@ -49,6 +49,9 @@ printf 'Installing unattended-upgrades.\n'
 apt-get "${apt_options[@]}" install unattended-upgrades
 
 printf 'Configuring automatic security updates.\n'
+# Noninteractive dpkg-reconfigure keeps an existing "off" setting, so set it explicitly.
+printf '%s\n' 'unattended-upgrades unattended-upgrades/enable_auto_updates boolean true' | debconf-set-selections
+rm -f /etc/apt/apt.conf.d/20auto-upgrades
 dpkg-reconfigure -plow unattended-upgrades
 
 install -D -m 0755 "${SOURCE_DIR}/system-maintenance.sh" "$SCRIPT_DEST"

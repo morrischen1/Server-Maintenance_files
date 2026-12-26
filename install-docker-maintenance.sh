@@ -13,7 +13,7 @@ fail() {
 ((EUID == 0)) || fail "Run the installer as root (for example, sudo bash install-docker-maintenance.sh)."
 [[ -d /run/systemd/system ]] || fail "systemd is not running on this system."
 
-for required_command in docker install systemctl; do
+for required_command in docker flock install systemctl; do
     command -v "$required_command" >/dev/null 2>&1 || fail "Required command not found: $required_command"
 done
 

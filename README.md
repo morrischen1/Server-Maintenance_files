@@ -1,4 +1,4 @@
-# Maintenance scripts for Debian and Ubuntu home lab servers
+# Maintenance scripts for Debian, Ubuntu and Raspberry Pi OS home lab servers
 
 This directory contains independent system and Docker maintenance bundles for single-administrator home lab servers. Install either one or both; their scripts, systemd units, locks, and schedules are separate.
 
@@ -18,13 +18,13 @@ For protection against unauthorized external access:
 
 ## System maintenance
 
-The system bundle updates installed packages and performs APT cleanup every day at **02:00 local time** on Debian and Ubuntu. It does not require Docker and operates independently of the Docker maintenance bundle.
+The system bundle updates installed packages and performs APT cleanup every day at **02:00 local time** on Debian, Ubuntu and Raspberry Pi OS (32-bit and 64-bit). It does not require Docker and operates independently of the Docker maintenance bundle.
 
 ### Important behavior and warnings
 
-- **The system reboots automatically after successful maintenance when `/var/run/reboot-required` exists.** This can interrupt users, services, containers, and other workloads. The same behavior applies to manual runs and scheduled catch-up runs.
-- The installer runs `apt-get update`, `apt-get install unattended-upgrades`, and `dpkg-reconfigure -plow unattended-upgrades` before enabling the timer. This enables APT's automatic update policy for unattended security upgrades. The configured unattended-upgrades origins determine which repositories are used.
-- The maintenance script runs `apt-get update`, `apt-get full-upgrade`, `apt-get autoremove`, and `apt-get autoclean`, in that order. A failed step stops the run and prevents the automatic reboot.
+- **The system reboots automatically after maintenance when `/var/run/reboot-required` exists.** This can interrupt users, services, containers, and other workloads. The same behavior applies to manual runs and scheduled catch-up runs. An active Docker maintenance run gets up to 30 minutes to finish first.
+- The installer runs `apt-get update`, `apt-get install unattended-upgrades`, and `dpkg-reconfigure -plow unattended-upgrades` before enabling the timer. This turns on APT's automatic update policy, even if it was turned off before, for unattended security upgrades. The configured unattended-upgrades origins determine which repositories are used.
+- The maintenance script finishes any interrupted package configuration, then runs `apt-get update`, `apt-get full-upgrade`, `apt-get autoremove`, and `apt-get autoclean`. A failed upgrade or cleanup step stops the run and prevents the reboot. A failed repository, Snap or Flatpak update is logged as a warning; the run continues, a required reboot still happens, and without a reboot the service ends as failed.
 - `full-upgrade` installs available security and non-security upgrades immediately. Unlike `upgrade`, it may install or remove packages to resolve changed dependencies; review the maintenance logs for package changes.
 - `autoremove` deletes packages that APT considers no longer required. `autoclean` deletes obsolete downloaded package archives.
 - Upgrades run noninteractively. Modified package configuration files are preserved when replacing them would otherwise cause a prompt; review any resulting `.dpkg-dist` files for upstream configuration changes.
@@ -40,7 +40,7 @@ The system bundle updates installed packages and performs APT cleanup every day 
 
 ### Requirements
 
-- Debian or Ubuntu using APT and systemd.
+- Debian, Ubuntu or Raspberry Pi OS using APT and systemd.
 - `sudo`/root access and network access to the configured package repositories, plus any configured Snap or Flatpak remotes.
 - `flock`, normally installed on Debian and Ubuntu as part of `util-linux`.
 
@@ -98,16 +98,17 @@ These commands do not remove or change any Docker maintenance files. They also d
 
 ## Docker maintenance
 
-The Docker bundle pulls updates for locally tagged Docker images, removes old stopped containers and unused images, and runs automatically at **03:00 every three calendar days**. It uses systemd, which is included with Debian and Ubuntu Server.
+The Docker bundle pulls updates for locally tagged Docker images, reports containers that need recreating, removes old untagged images, and runs automatically at **03:00 every three calendar days**. It uses systemd, which is included with Debian and Ubuntu Server.
 
 ### Important behavior and warnings
 
-- **Stopped containers are deleted** when they were created before the cleanup cutoff (default: 72 hours ago). This includes intentionally stopped containers. Data stored only in a removed container's writable layer is lost.
-- **Unused images are deleted** when they were created before the cutoff. Cleanup uses `docker image prune --all`, so this includes tagged and locally built images, not just dangling images. An image is unused when no running or stopped container references it.
+- **Stopped containers are kept by default.** Set `PRUNE_CONTAINERS=true` to delete those created before the cutoff (default: 72 hours ago). This includes intentionally stopped containers and containers without a restart policy after a reboot. Data stored only in a removed container's writable layer is lost.
+- **Only untagged unused images created before the cutoff are deleted by default.** Set `PRUNE_ALL_IMAGES=true` to include tagged and locally built images. That also deletes a freshly pulled update if it was built before the cutoff and no container uses it yet.
 - **Running containers are not stopped, removed, or recreated.** They continue using the image from which they were originally started.
 - **Volumes are not pruned.** The script does not run `docker volume prune` or `docker system prune`.
 - Docker's `until` cutoff is based on resource creation time, not the time when a container was stopped.
-- Pull failures for individual images are logged, but the script continues with the remaining images and cleanup. It exits with an error if any pull or cleanup step fails.
+- Locally built images are skipped when Docker reports no registry digest for them. With Docker's containerd image store they can still be attempted; list them in `SKIP_IMAGES`. Pull failures are logged, the script continues, and it exits with an error at the end.
+- Containers not running their current image are logged as `NEEDS RECREATING`.
 
 Pulling a new image does **not** upgrade an existing container. Recreate containers through your normal deployment process to apply updates. For example, from a Docker Compose project directory:
 
@@ -168,7 +169,7 @@ The last attempt date is stored in:
 /var/lib/docker-maintenance/last-run
 ```
 
-The first scheduled check performs maintenance because no previous attempt exists. `Persistent=true` allows systemd to catch up after downtime; the three-day guard prevents duplicate runs. A completed attempt, including one with pull or cleanup errors, schedules the next automatic attempt three calendar days later.
+The first scheduled check performs maintenance because no previous attempt exists. `Persistent=true` allows systemd to catch up after downtime; the three-day guard prevents duplicate runs. The date is recorded at the end of a run, so an interrupted run is retried the next night. A completed attempt, including one with pull or cleanup errors, schedules the next automatic attempt three calendar days later.
 
 ### Check status and logs
 
@@ -188,7 +189,7 @@ sudo journalctl -u docker-maintenance.service -f
 
 ### Run manually
 
-**A manual run performs the same pulls and destructive cleanup described above:**
+**A manual run performs the same pulls and cleanup described above:**
 
 ```bash
 sudo /usr/local/sbin/docker-maintenance
@@ -196,9 +197,9 @@ sudo /usr/local/sbin/docker-maintenance
 
 A manual run also records the attempt date, so the next automatic run is three calendar days later. Only tagged images can be pulled; untagged/dangling entries are skipped during the update phase.
 
-### Change the cleanup age
+### Change the cleanup settings
 
-The default cutoff is `72h`. For example, to retain stopped containers and unused images for at least seven days, create a systemd override:
+The default cutoff is `72h`. For example, to use a seven-day cutoff and skip some images, create a systemd override:
 
 ```bash
 sudo systemctl edit docker-maintenance.service
@@ -209,6 +210,10 @@ Add:
 ```ini
 [Service]
 Environment=PRUNE_AGE=168h
+Environment="SKIP_IMAGES=myapp:* postgres:*"
+# Optional and destructive; see the warnings above:
+# Environment=PRUNE_CONTAINERS=true
+# Environment=PRUNE_ALL_IMAGES=true
 ```
 
 Then reload systemd:
